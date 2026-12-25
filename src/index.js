@@ -92,20 +92,22 @@ export default {
         reply = "🧠 مرحباً بك في NOVA GENESIS AI!\nأنا مساعدك الذكي الجديد.";
       } else if (userText === "/help") {
         reply = "📚 NOVA GENESIS AI\n/start - البداية\n/help - المساعدة";
-      } else if (!env.MISTRAL_API_KEY) {
-        reply = "خطأ: مفتاح Mistral غير موجود في Cloudflare.";
+      } else if (!env.GROQ_API_KEY) {
+        reply = "خطأ: مفتاح Groq غير موجود في Cloudflare.";
+      } else if (!userText.trim()) {
+        reply = "صيفط ليا رسالة نصية باش نجاوبك.";
       } else {
         try {
           const aiResponse = await fetch(
-            "https://api.mistral.ai/v1/chat/completions",
+            "https://api.groq.com/openai/v1/chat/completions",
             {
               method: "POST",
               headers: {
-                "Authorization": `Bearer ${env.MISTRAL_API_KEY}`,
+                "Authorization": `Bearer ${env.GROQ_API_KEY}`,
                 "Content-Type": "application/json"
               },
               body: JSON.stringify({
-                model: "mistral-small-latest",
+                model: "qwen/qwen3.8-27b",
                 messages: [
                   {
                     role: "system",
@@ -115,7 +117,9 @@ export default {
                     role: "user",
                     content: userText
                   }
-                ]
+                ],
+                temperature: 0.7,
+                max_tokens: 1500
               })
             }
           );
@@ -124,19 +128,18 @@ export default {
 
           if (!aiResponse.ok) {
             const errorMessage =
-              data.message ||
               data.error?.message ||
+              data.message ||
               JSON.stringify(data);
 
-            reply = `خطأ Mistral (${aiResponse.status}): ${errorMessage}`;
+            reply = `خطأ Groq (${aiResponse.status}): ${errorMessage}`;
           } else {
             reply =
               data.choices?.[0]?.message?.content ||
               "لم أتمكن من إنشاء جواب.";
           }
-
         } catch (error) {
-          reply = "تعذر الاتصال بمحرك Mistral. حاول مرة أخرى.";
+          reply = "تعذر الاتصال بمحرك Groq. حاول مرة أخرى.";
         }
       }
 
