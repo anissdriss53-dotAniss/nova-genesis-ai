@@ -1,6 +1,8 @@
+
 async function makeSecret(key) {
   const data = new TextEncoder().encode(key);
   const hash = await crypto.subtle.digest("SHA-256", data);
+
   return [...new Uint8Array(hash)]
     .map(b => b.toString(16).padStart(2, "0"))
     .join("");
@@ -28,17 +30,20 @@ export default {
               headers: {"Content-Type": "application/json"},
               body: JSON.stringify({key})
             });
-            document.getElementById("result").textContent = await r.text();
+            document.getElementById("result").textContent =
+              await r.text();
           }
         </script>
-      `, { headers: { "Content-Type": "text/html" } });
+      `, {
+        headers: {"Content-Type": "text/html"}
+      });
     }
 
     if (url.pathname === "/setup" && request.method === "POST") {
       const body = await request.json();
 
       if (!env.SETUP_KEY || body.key !== env.SETUP_KEY) {
-        return new Response("Unauthorized", { status: 401 });
+        return new Response("Unauthorized", {status: 401});
       }
 
       const secret = await makeSecret(env.SETUP_KEY);
@@ -59,18 +64,24 @@ export default {
     }
 
     if (url.pathname === "/telegram" && request.method === "POST") {
+      if (!env.TELEGRAM_TOKEN || !env.SETUP_KEY) {
+        return new Response("Configuration error", {status: 500});
+      }
+
       const secret = await makeSecret(env.SETUP_KEY);
 
       if (
         request.headers.get("X-Telegram-Bot-Api-Secret-Token") !== secret
       ) {
-        return new Response("Unauthorized", { status: 401 });
+        return new Response("Unauthorized", {status: 401});
       }
 
       const update = await request.json();
       const message = update.message;
 
-      if (!message?.chat?.id) return new Response("OK");
+      if (!message?.chat?.id) {
+        return new Response("OK");
+      }
 
       const chatId = message.chat.id;
       const userText = message.text || "";
@@ -81,6 +92,8 @@ export default {
         reply = "🧠 مرحباً بك في NOVA GENESIS AI!\nأنا مساعدك الذكي الجديد.";
       } else if (userText === "/help") {
         reply = "📚 NOVA GENESIS AI\n/start - البداية\n/help - المساعدة";
+      } else if (!env.MISTRAL_API_KEY) {
+        reply = "خطأ: مفتاح Mistral غير موجود في Cloudflare.";
       } else {
         try {
           const aiResponse = await fetch(
@@ -110,13 +123,20 @@ export default {
           const data = await aiResponse.json();
 
           if (!aiResponse.ok) {
-            reply = "وقع مشكل في محرك الذكاء الاصطناعي. حاول مرة أخرى.";
+            const errorMessage =
+              data.message ||
+              data.error?.message ||
+              JSON.stringify(data);
+
+            reply = `خطأ Mistral (${aiResponse.status}): ${errorMessage}`;
           } else {
-            reply = data.choices?.[0]?.message?.content ||
+            reply =
+              data.choices?.[0]?.message?.content ||
               "لم أتمكن من إنشاء جواب.";
           }
+
         } catch (error) {
-          reply = "تعذر الاتصال بمحرك الذكاء الاصطناعي.";
+          reply = "تعذر الاتصال بمحرك Mistral. حاول مرة أخرى.";
         }
       }
 
@@ -135,6 +155,6 @@ export default {
       return new Response("OK");
     }
 
-    return new Response("Not found", { status: 404 });
+    return new Response("Not found", {status: 404});
   }
 };
