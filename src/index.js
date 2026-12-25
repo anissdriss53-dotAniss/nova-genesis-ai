@@ -61,7 +61,9 @@ export default {
     if (url.pathname === "/telegram" && request.method === "POST") {
       const secret = await makeSecret(env.SETUP_KEY);
 
-      if (request.headers.get("X-Telegram-Bot-Api-Secret-Token") !== secret) {
+      if (
+        request.headers.get("X-Telegram-Bot-Api-Secret-Token") !== secret
+      ) {
         return new Response("Unauthorized", { status: 401 });
       }
 
@@ -71,16 +73,51 @@ export default {
       if (!message?.chat?.id) return new Response("OK");
 
       const chatId = message.chat.id;
-      const text = message.text || "";
+      const userText = message.text || "";
 
       let reply;
 
-      if (text === "/start") {
-        reply = "🧠 مرحباً بك في NOVA GENESIS AI!";
-      } else if (text === "/help") {
+      if (userText === "/start") {
+        reply = "🧠 مرحباً بك في NOVA GENESIS AI!\nأنا مساعدك الذكي الجديد.";
+      } else if (userText === "/help") {
         reply = "📚 NOVA GENESIS AI\n/start - البداية\n/help - المساعدة";
       } else {
-        reply = "وصلاتني رسالتك! 🤖 محرك الذكاء الاصطناعي قيد التطوير.";
+        try {
+          const aiResponse = await fetch(
+            "https://api.mistral.ai/v1/chat/completions",
+            {
+              method: "POST",
+              headers: {
+                "Authorization": `Bearer ${env.MISTRAL_API_KEY}`,
+                "Content-Type": "application/json"
+              },
+              body: JSON.stringify({
+                model: "mistral-small-latest",
+                messages: [
+                  {
+                    role: "system",
+                    content: "You are NOVA GENESIS AI, a helpful multilingual assistant. Reply in the user's language. You can speak Moroccan Darija, Arabic, French and English."
+                  },
+                  {
+                    role: "user",
+                    content: userText
+                  }
+                ]
+              })
+            }
+          );
+
+          const data = await aiResponse.json();
+
+          if (!aiResponse.ok) {
+            reply = "وقع مشكل في محرك الذكاء الاصطناعي. حاول مرة أخرى.";
+          } else {
+            reply = data.choices?.[0]?.message?.content ||
+              "لم أتمكن من إنشاء جواب.";
+          }
+        } catch (error) {
+          reply = "تعذر الاتصال بمحرك الذكاء الاصطناعي.";
+        }
       }
 
       await fetch(
@@ -88,7 +125,10 @@ export default {
         {
           method: "POST",
           headers: {"Content-Type": "application/json"},
-          body: JSON.stringify({chat_id: chatId, text: reply})
+          body: JSON.stringify({
+            chat_id: chatId,
+            text: String(reply).slice(0, 4000)
+          })
         }
       );
 
