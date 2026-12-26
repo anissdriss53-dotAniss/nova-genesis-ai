@@ -1,7 +1,7 @@
 const GROQ_URL = "https://api.groq.com/openai/v1/chat/completions";
 const TELEGRAM_API = "https://api.telegram.org";
 
-const MODEL = "qwen/qwen3-32b";
+const MODEL = "qwen/qwen3.8-27b";
 
 const SYSTEM_PROMPT = `
 You are NOVA GENESIS AI, an autonomous multilingual AI agent.
