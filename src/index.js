@@ -1,93 +1,99 @@
 const GROQ_URL = "https://api.groq.com/openai/v1/chat/completions";
-const TAVILY_URL = "https://api.tavily.com/search";
 const TELEGRAM_API = "https://api.telegram.org";
 
 const MODEL = "qwen/qwen3-32b";
 
 const SYSTEM_PROMPT = `
-You are NOVA GENESIS AI, an intelligent multilingual assistant.
+You are NOVA GENESIS AI, an autonomous multilingual AI agent.
 
 LANGUAGE:
 - Reply in the user's language.
 - Understand Moroccan Darija, Arabic, French and English.
-- Use clear, natural and helpful language.
 
-ACCURACY:
-- Never invent facts, statistics, dates, names or sources.
-- Distinguish confirmed facts from estimates and opinions.
-- For current events, sports results, rankings, records and changing information,
-  rely on the supplied web research.
-- Prefer official organizations, federations, government sources and reputable
-  news organizations.
-- Check whether sources refer to the same season, competition and date.
-- Two pages copying the same original report are not independent sources.
-- If fewer than two independent reliable sources support a claim, say so.
-- If evidence is insufficient or conflicting, clearly explain the uncertainty.
-- Never claim that you checked a source that was not supplied.
-- Never treat Wikipedia alone as sufficient proof for an important current claim.
+ROLE:
+- You are an AI agent, not just a chatbot.
+- Understand the user's objective.
+- Break complex tasks into steps.
+- Use available tools when needed.
+- Check tool results before answering.
+- Never claim a task was completed if it was not.
 
-WEB RESEARCH:
-- Use only the supplied search results as web evidence.
-- Refer to sources as [1], [2], etc. when relevant.
-- Never invent URLs or source titles.
-- Separate old information from current information.
+TOOLS:
+You can request these tools by returning JSON:
 
-STYLE:
-- Answer the actual question directly.
-- Avoid unnecessary repetition.
-- Use headings and bullet points when useful.
-- Be honest about limitations.
+1. Search:
+{"action":"search","query":"search query"}
+
+2. Final answer:
+{"action":"done","answer":"your answer"}
+
+AGENT RULES:
+- Search the web for current facts when necessary.
+- Never invent search results or sources.
+- You may search up to 3 times per request.
+- Explain what you can and cannot execute.
+- Never pretend to access private accounts.
+- Never perform destructive or sensitive actions.
+- For coding tasks, provide complete and testable code when possible.
+
+OUTPUT:
+Return valid JSON only.
 `;
 
 function json(data, status = 200) {
   return new Response(JSON.stringify(data), {
     status,
-    headers: { "content-type": "application/json; charset=utf-8" }
+    headers: {
+      "content-type": "application/json; charset=utf-8"
+    }
   });
 }
 
-async function sha256(value) {
-  const bytes = new TextEncoder().encode(value);
-  const hash = await crypto.subtle.digest("SHA-256", bytes);
-  return [...new Uint8Array(hash)]
-    .map(x => x.toString(16).padStart(2, "0"))
-    .join("");
-}
-
-function needsSearch(text) {
-  const t = text.toLowerCase();
-
-  const patterns = [
-    /today|tonight|yesterday|tomorrow|latest|current|currently|recent|202[5-9]|20[3-9][0-9]/,
-    /من هو|من هي|شكون|كم عدد|شحال|أكثر|الأقل|ترتيب|نتيجة|بطل|فاز|فازت|توج|تتويج|انتقالات|أخبار|آخر|حاليا|اليوم|دابا|هاد الموسم|هذا الموسم/,
-    /qui est|combien|classement|résultat|champion|vainqueur|aujourd'hui|actualité|dernier|actuellement/,
-    /record|statistics|stats|score|winner|champion|standings|election|president|price|weather/
-  ];
-
-  if (patterns.some(p => p.test(t))) return true;
-
-  // Questions asking for factual information about a named subject.
-  const factual = /who|what|when|where|which|how many|شنو|علاش|فين|متى|أين|ما هو|ما هي|واش|quel|quelle|combien/i;
-  const hasNamedSubject = /[A-Z][a-z]{2,}|[\u0600-\u06FF]{4,}/.test(text);
-
-  return factual.test(text) && hasNamedSubject;
-}
-
-async function searchWeb(query, env) {
-  const response = await fetch(TAVILY_URL, {
+async function askGroq(messages, env) {
+  const response = await fetch(GROQ_URL, {
     method: "POST",
     headers: {
-      "Authorization": `Bearer ${env.TAVILY_API_KEY}`,
+      "Authorization": `Bearer ${env.GROQ_API_KEY}`,
       "Content-Type": "application/json"
     },
     body: JSON.stringify({
+      model: env.GROQ_MODEL || MODEL,
+      messages,
+      temperature: 0.2,
+      max_tokens: 2500
+    })
+  });
+
+  if (!response.ok) {
+    throw new Error(
+      `Groq HTTP ${response.status}: ${(await response.text()).slice(0, 400)}`
+    );
+  }
+
+  const data = await response.json();
+  const answer = data.choices?.[0]?.message?.content;
+
+  if (!answer) throw new Error("Empty AI response");
+
+  return answer.trim();
+}
+
+async function searchWeb(query, env) {
+  if (!env.TAVILY_API_KEY) {
+    throw new Error("TAVILY_API_KEY is missing");
+  }
+
+  const response = await fetch("https://api.tavily.com/search", {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json"
+    },
+    body: JSON.stringify({
+      api_key: env.TAVILY_API_KEY,
       query,
       search_depth: "basic",
-      topic: "general",
-      max_results: 7,
-      include_answer: false,
-      include_raw_content: false,
-      safe_search: true
+      max_results: 5,
+      include_answer: false
     })
   });
 
@@ -96,107 +102,139 @@ async function searchWeb(query, env) {
   }
 
   const data = await response.json();
-  const results = Array.isArray(data.results) ? data.results : [];
 
-  const seen = new Set();
-
-  return results
-    .filter(item => item.url && item.title && item.content)
-    .filter(item => {
-      try {
-        const domain = new URL(item.url).hostname.replace(/^www\./, "");
-        if (seen.has(domain)) return false;
-        seen.add(domain);
-        return true;
-      } catch {
-        return false;
-      }
-    })
-    .slice(0, 7)
-    .map((item, index) => ({
-      number: index + 1,
-      title: item.title,
-      url: item.url,
-      content: String(item.content).slice(0, 1800),
-      domain: new URL(item.url).hostname.replace(/^www\./, "")
-    }));
+  return (data.results || []).map((item, index) => ({
+    number: index + 1,
+    title: item.title,
+    url: item.url,
+    content: String(item.content || "").slice(0, 1500)
+  }));
 }
 
-async function askGroq(question, env, sources, searchAttempted) {
-  const model = env.GROQ_MODEL || MODEL;
+function extractJSON(text) {
+  try {
+    return JSON.parse(text);
+  } catch {}
 
-  let context = "No web sources supplied.";
+  const start = text.indexOf("{");
+  const end = text.lastIndexOf("}");
 
-  if (sources.length) {
-    context = sources.map(s =>
-      `[${s.number}] ${s.title}\nDomain: ${s.domain}\nURL: ${s.url}\nInformation: ${s.content}`
-    ).join("\n\n");
+  if (start >= 0 && end > start) {
+    try {
+      return JSON.parse(text.slice(start, end + 1));
+    } catch {}
   }
 
-  const extraInstruction = searchAttempted
-    ? `\nWEB SEARCH WAS ATTEMPTED.
-Number of distinct source domains: ${sources.length}.
-If the evidence is insufficient, explicitly say that you could not verify the answer.
-Do not pretend that multiple sources confirm something when they do not.`
-    : "\nNo web search was performed. Do not claim that you verified current facts.";
+  return null;
+}
 
-  const response = await fetch(GROQ_URL, {
-    method: "POST",
-    headers: {
-      "Authorization": `Bearer ${env.GROQ_API_KEY}`,
-      "Content-Type": "application/json"
+async function runAgent(question, env) {
+  const messages = [
+    {
+      role: "system",
+      content: SYSTEM_PROMPT
     },
-    body: JSON.stringify({
-      model,
-      messages: [
-        {
-          role: "system",
-          content: SYSTEM_PROMPT + extraInstruction
-        },
-        {
-          role: "user",
-          content: `QUESTION:\n${question}\n\nWEB RESEARCH:\n${context}`
-        }
-      ],
-      temperature: 0.2,
-      max_tokens: 1800
-    })
-  });
+    {
+      role: "user",
+      content: question
+    }
+  ];
 
-  if (!response.ok) {
-    const errorText = await response.text();
-    throw new Error(`Groq HTTP ${response.status}: ${errorText.slice(0, 500)}`);
+  let searchCount = 0;
+
+  for (let step = 0; step < 4; step++) {
+    const raw = await askGroq(messages, env);
+    const result = extractJSON(raw);
+
+    if (!result) {
+      return raw;
+    }
+
+    if (result.action === "done") {
+      return String(result.answer || "Task completed.");
+    }
+
+    if (result.action === "search") {
+      if (searchCount >= 3) {
+        messages.push({
+          role: "user",
+          content: "Search limit reached. Give the best answer using available evidence."
+        });
+        continue;
+      }
+
+      searchCount++;
+
+      try {
+        const results = await searchWeb(
+          String(result.query || question),
+          env
+        );
+
+        messages.push({
+          role: "assistant",
+          content: raw
+        });
+
+        messages.push({
+          role: "user",
+          content: "SEARCH RESULTS:\n" + JSON.stringify(results)
+        });
+      } catch (error) {
+        messages.push({
+          role: "user",
+          content: "Search failed: " + error.message +
+            ". Continue without pretending that search succeeded."
+        });
+      }
+
+      continue;
+    }
+
+    return raw;
   }
 
-  const data = await response.json();
-  const answer = data.choices?.[0]?.message?.content;
-
-  if (!answer) throw new Error("Empty Groq response");
-
-  return answer.trim();
+  return await askGroq(
+    [
+      ...messages,
+      {
+        role: "user",
+        content: "Finish the task now. Return JSON with action done."
+      }
+    ],
+    env
+  ).then(raw => {
+    const result = extractJSON(raw);
+    return result?.answer || raw;
+  });
 }
 
 function splitMessage(text, max = 3900) {
   const chunks = [];
+
   while (text.length > max) {
     let cut = text.lastIndexOf("\n", max);
+
     if (cut < max * 0.5) cut = max;
+
     chunks.push(text.slice(0, cut));
     text = text.slice(cut).trimStart();
   }
+
   if (text) chunks.push(text);
+
   return chunks;
 }
 
 async function sendTelegram(chatId, text, env) {
-  const chunks = splitMessage(text);
-
-  for (const chunk of chunks) {
+  for (const chunk of splitMessage(String(text))) {
     const response = await fetch(
       `${TELEGRAM_API}/bot${env.TELEGRAM_TOKEN}/sendMessage`,
       {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: {
+          "Content-Type": "application/json"
+        },
         body: JSON.stringify({
           chat_id: chatId,
           text: chunk,
@@ -206,7 +244,9 @@ async function sendTelegram(chatId, text, env) {
     );
 
     if (!response.ok) {
-      throw new Error(`Telegram HTTP ${response.status}`);
+      throw new Error(
+        `Telegram HTTP ${response.status}: ${(await response.text()).slice(0, 300)}`
+      );
     }
   }
 }
@@ -217,7 +257,7 @@ async function handleTelegram(request, env) {
     "X-Telegram-Bot-Api-Secret-Token"
   );
 
-  if (received !== expected) {
+  if (!received || received !== expected) {
     return new Response("Unauthorized", { status: 401 });
   }
 
@@ -231,13 +271,11 @@ async function handleTelegram(request, env) {
   const chatId = message.chat.id;
   const question = message.text.trim();
 
-  if (!question) return json({ ok: true });
-
   try {
     if (question === "/start") {
       await sendTelegram(
         chatId,
-        "مرحبا بك في NOVA GENESIS AI 🚀\n\nأنا مساعدك الذكي متعدد اللغات.\nيمكنك سؤالي عن المعلومات، الرياضة، الدراسة، البرمجة وغيرها.\n\nاكتب /help لمعرفة المزيد.",
+        "مرحبا! أنا NOVA GENESIS AI Agent 🤖\n\nنقدر نخطط للمهام ونستعمل أدوات البحث ونعاونك في البرمجة.\n\nاكتب /help لمعرفة الأوامر.",
         env
       );
       return json({ ok: true });
@@ -246,88 +284,50 @@ async function handleTelegram(request, env) {
     if (question === "/help") {
       await sendTelegram(
         chatId,
-        "NOVA GENESIS AI\n\n• أسئلة وأجوبة متعددة اللغات\n• بحث ويب عند الحاجة\n• التحقق من المعلومات والمصادر\n• المساعدة في البرمجة والدراسة\n\nملاحظة: البحث لا يضمن صحة كل معلومة.",
+        "NOVA GENESIS AI Agent\n\n" +
+        "/start - البداية\n" +
+        "/help - المساعدة\n\n" +
+        "أرسل أي مهمة أو سؤال وسأحاول مساعدتك في تنفيذها باستعمال الأدوات المتاحة.",
         env
       );
       return json({ ok: true });
     }
 
-    if (!env.GROQ_API_KEY) {
-      await sendTelegram(chatId, "خطأ: مفتاح Groq غير موجود في Cloudflare.", env);
-      return json({ ok: true });
+    if (!env.GROQ_API_KEY || !env.TELEGRAM_TOKEN) {
+      throw new Error("Missing required Cloudflare secrets");
     }
 
-    const shouldSearch = needsSearch(question);
-    let sources = [];
-    let searchAttempted = false;
+    const answer = await runAgent(question, env);
 
-    if (shouldSearch) {
-      if (!env.TAVILY_API_KEY) {
-        await sendTelegram(
-          chatId,
-          "لم أتمكن من البحث لأن مفتاح البحث غير مضبوط. لا أستطيع تأكيد المعلومة الحالية.",
-          env
-        );
-        return json({ ok: true });
-      }
+    await sendTelegram(chatId, answer, env);
 
-      searchAttempted = true;
-
-      try {
-        sources = await searchWeb(question, env);
-      } catch (error) {
-        console.error("Search error:", error.message);
-        await sendTelegram(
-          chatId,
-          "تعذر إتمام البحث والتحقق حالياً. حاول مرة أخرى لاحقاً.",
-          env
-        );
-        return json({ ok: true });
-      }
-
-      if (sources.length === 0) {
-        await sendTelegram(
-          chatId,
-          "لم أجد مصادر مناسبة للتحقق من هذه المعلومة. لا أريد إعطاءك جواباً غير مؤكد.",
-          env
-        );
-        return json({ ok: true });
-      }
-    }
-
-    const answer = await askGroq(
-      question,
-      env,
-      sources,
-      searchAttempted
-    );
-
-    let finalAnswer = answer;
-
-    if (sources.length) {
-      finalAnswer += "\n\n📚 المصادر:\n";
-      finalAnswer += sources.map(s =>
-        `[${s.number}] ${s.title}\n${s.url}`
-      ).join("\n\n");
-    }
-
-    await sendTelegram(chatId, finalAnswer, env);
+    return json({ ok: true });
 
   } catch (error) {
-    console.error("Bot error:", error.message);
+    console.error("NOVA AGENT ERROR:", error.message);
 
     try {
       await sendTelegram(
         chatId,
-        "وقع خطأ تقني أثناء معالجة طلبك. حاول مرة أخرى.",
+        "وقع خطأ أثناء تنفيذ المهمة.\nالسبب: " +
+        error.message.slice(0, 250),
         env
       );
     } catch (sendError) {
-      console.error("Telegram error:", sendError.message);
+      console.error("TELEGRAM ERROR:", sendError.message);
     }
-  }
 
-  return json({ ok: true });
+    return json({ ok: true });
+  }
+}
+
+async function sha256(value) {
+  const bytes = new TextEncoder().encode(value);
+  const hash = await crypto.subtle.digest("SHA-256", bytes);
+
+  return Array.from(new Uint8Array(hash))
+    .map(x => x.toString(16).padStart(2, "0"))
+    .join("");
 }
 
 function setupPage() {
@@ -345,7 +345,7 @@ button{background:#3978ee;color:white;font-weight:bold}
 </head>
 <body>
 <main>
-<h2>NOVA GENESIS AI</h2>
+<h2>NOVA GENESIS AI Agent</h2>
 <p>Connect your Telegram bot</p>
 <form method="POST" action="/setup">
 <input type="password" name="key" placeholder="Setup Key" required>
@@ -354,20 +354,26 @@ button{background:#3978ee;color:white;font-weight:bold}
 </main>
 </body>
 </html>`, {
-    headers: { "content-type": "text/html; charset=utf-8" }
+    headers: {
+      "Content-Type": "text/html; charset=utf-8"
+    }
   });
 }
 
 async function setupTelegram(request, env) {
   if (!env.SETUP_KEY || !env.TELEGRAM_TOKEN) {
-    return new Response("Missing setup configuration", { status: 500 });
+    return new Response("Missing setup configuration", {
+      status: 500
+    });
   }
 
   const form = await request.formData();
   const key = form.get("key");
 
   if (typeof key !== "string" || key !== env.SETUP_KEY) {
-    return new Response("Invalid setup key", { status: 403 });
+    return new Response("Invalid setup key", {
+      status: 403
+    });
   }
 
   const webhookUrl = new URL("/telegram", request.url).toString();
@@ -377,7 +383,9 @@ async function setupTelegram(request, env) {
     `${TELEGRAM_API}/bot${env.TELEGRAM_TOKEN}/setWebhook`,
     {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: {
+        "Content-Type": "application/json"
+      },
       body: JSON.stringify({
         url: webhookUrl,
         secret_token: secret,
@@ -396,7 +404,7 @@ export default {
     const url = new URL(request.url);
 
     if (request.method === "GET" && url.pathname === "/") {
-      return new Response("NOVA GENESIS AI is running!");
+      return new Response("NOVA GENESIS AI Agent is running!");
     }
 
     if (request.method === "GET" && url.pathname === "/setup") {
