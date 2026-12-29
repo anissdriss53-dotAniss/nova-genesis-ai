@@ -4,7 +4,7 @@ const TELEGRAM_API = "https://api.telegram.org";
 const EXA_URL = "https://api.exa.ai/search";
 const TAVILY_URL = "https://api.tavily.com/search";
 
-const MODEL = "qwen/qwen3.8-27b";
+const MODEL = "openai/gpt-oss-120b";
 const VERSION = "V8";
 
 const MAX_HISTORY = 12;
