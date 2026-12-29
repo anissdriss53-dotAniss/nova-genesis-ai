@@ -847,6 +847,20 @@ export default {
 
       if (!data.ok) {
         return json({ error: "Webhook setup failed" }, 500);
-      }
+  
+    return json({
+      ok: true,
+      message: "Telegram webhook configured"
+    });
+  }
+
+  if (url.pathname === "/telegram" && request.method === "POST") {
+    return handleTelegram(request, env);
+  }
+
+  return json({ error: "Not found" }, 404);
+  }
+};
+}
 
  
